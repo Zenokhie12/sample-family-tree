@@ -80,6 +80,13 @@ async function storageSave(data, mode) {
 const byId = (people, id) => people.find((p) => p.id === id) || null;
 const childrenOf = (people, id) =>
   people.filter((p) => p.fatherId === id || p.motherId === id);
+// Which parent slot a person already occupies, inferred from any existing
+// child that already points to them as fatherId or motherId.
+const parentSlotOf = (people, id) => {
+  if (people.some((p) => p.fatherId === id)) return "father";
+  if (people.some((p) => p.motherId === id)) return "mother";
+  return null;
+};
 const siblingsOf = (people, person) =>
   people.filter(
     (p) =>
@@ -540,14 +547,42 @@ export default function FamilyTreeApp() {
     if (modal.relation === "spouse") {
       patch(anchor.id, (p) => ({ ...p, spouseId: person.id }));
       patch(person.id, (p) => ({ ...p, spouseId: anchor.id }));
+      // back-fill the new spouse as the other parent on anchor's existing children
+      childrenOf(people, anchor.id).forEach((kid) => {
+        patch(kid.id, (p) => {
+          if (p.fatherId === anchor.id && !p.motherId) return { ...p, motherId: person.id };
+          if (p.motherId === anchor.id && !p.fatherId) return { ...p, fatherId: person.id };
+          return p;
+        });
+      });
     }
     if (modal.relation === "child") {
-      // anchor fills one parent slot; their spouse (if any) auto-fills the other
+      // anchor fills one parent slot; the co-parent (spouse, or whoever
+      // already shares a child with anchor — father/mother aren't always
+      // explicitly linked as spouses) auto-fills the other. Which slot
+      // anchor takes must match whatever slot they already occupy for
+      // other children (e.g. via root), or siblings won't line up.
       const spouse = byId(people, anchor.spouseId);
+      let anchorSlot = parentSlotOf(people, anchor.id);
+      if (!anchorSlot && spouse) {
+        const spouseSlot = parentSlotOf(people, spouse.id);
+        if (spouseSlot === "father") anchorSlot = "mother";
+        else if (spouseSlot === "mother") anchorSlot = "father";
+      }
+      if (!anchorSlot) anchorSlot = "father";
+
+      let coParentId = spouse ? spouse.id : null;
+      if (!coParentId) {
+        const existingKid = childrenOf(people, anchor.id)[0];
+        if (existingKid) {
+          coParentId = existingKid.fatherId === anchor.id ? existingKid.motherId : existingKid.fatherId;
+        }
+      }
+
       patch(person.id, (p) => ({
         ...p,
-        fatherId: anchor.id,
-        motherId: spouse ? spouse.id : null,
+        fatherId: anchorSlot === "father" ? anchor.id : coParentId,
+        motherId: anchorSlot === "mother" ? anchor.id : coParentId,
       }));
     }
     commit(next, rootId);
